@@ -357,6 +357,7 @@ export interface ReaVoiceAnalysis {
 export interface WhisperStatus {
   whisper_repo_found: boolean;
   whisper_importable: boolean;
+  faster_whisper_available?: boolean;
   torch_available: boolean;
   ffmpeg_available: boolean;
   ffmpeg_path?: string | null;
@@ -365,7 +366,12 @@ export interface WhisperStatus {
   server_transcribe_ready?: boolean;
   available_models: string[];
   cached_models: string[];
-  active_mode: 'whisper_local' | 'groq_whisper_api' | 'openai_whisper_api' | 'hybrid_web_speech_fallback';
+  active_mode:
+    | 'whisper_local'
+    | 'faster_whisper'
+    | 'groq_whisper_api'
+    | 'openai_whisper_api'
+    | 'hybrid_web_speech_fallback';
 }
 
 export interface ReaSystemMap {

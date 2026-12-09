@@ -4,3 +4,4 @@ python-multipart>=0.0.12
 pydantic>=2.10.0
 requests>=2.32.0
 imageio-ffmpeg>=0.5.1
+faster-whisper>=1.1.0

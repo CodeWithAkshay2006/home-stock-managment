@@ -40,6 +40,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Server,
   ShoppingCart,
   Sparkles,
   Trash2,
@@ -105,6 +106,8 @@ export function App() {
   const [quickVoiceResult, setQuickVoiceResult] = useState<ReaVoiceAnalysis | null>(null);
   const [newShopNote, setNewShopNote] = useState('');
   const [newTaskName, setNewTaskName] = useState('');
+  const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(api.getBaseUrl());
 
   const showToast = (message: string, txId?: string) => {
     setToast({ message, txId });
@@ -355,6 +358,18 @@ export function App() {
               >
                 <Plus className="h-4 w-4" />
                 <span>Add Stock</span>
+              </button>
+              <button
+                onClick={() => setServerModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-2xl border px-3 py-2 text-xs font-medium transition ${
+                  error
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                    : 'border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
+                }`}
+                title="Configure Render Backend API URL"
+              >
+                <Server className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">{error ? 'Connect API' : 'API Live'}</span>
               </button>
               <button
                 onClick={refreshAll}
@@ -1430,6 +1445,55 @@ export function App() {
           showToast(msg);
         }}
       />
+
+      {/* Backend URL Modal */}
+      {serverModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[#0d1411] p-6 shadow-2xl">
+            <h3 className="text-base font-semibold text-white">Connect Render Backend API</h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              Enter your deployed Render URL (e.g. <code className="text-emerald-300">https://grocy-studio-backend.onrender.com</code>) or leave blank for local dev proxy.
+            </p>
+            <form
+              className="mt-4 space-y-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleaned = serverUrlInput.trim().replace(/\/+$/, '');
+                api.setBaseUrl(cleaned);
+                if (typeof window !== 'undefined') {
+                  if (cleaned) window.localStorage.setItem('grocy_studio_api_url', cleaned);
+                  else window.localStorage.removeItem('grocy_studio_api_url');
+                }
+                setServerModalOpen(false);
+                await refreshAll();
+              }}
+            >
+              <input
+                type="url"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="https://grocy-studio-backend.onrender.com"
+                className="w-full rounded-2xl border border-white/15 bg-black/40 px-4 py-2.5 font-mono-num text-xs text-white"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setServerModalOpen(false)}
+                  className="rounded-xl border border-white/10 px-4 py-2 text-xs text-zinc-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950"
+                >
+                  Save & Reconnect
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification with Undo */}
       {toast && (

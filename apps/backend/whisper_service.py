@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -6,13 +7,19 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = Path(__file__).resolve().parent
+WORKSPACE_ROOT = BACKEND_DIR.parent.parent
+BUNDLED_WHISPER_DIR = BACKEND_DIR / "whisper"
 WHISPER_REPO_PATH = WORKSPACE_ROOT / "whisper"
 
-if WHISPER_REPO_PATH.exists() and str(WHISPER_REPO_PATH) not in sys.path:
+if BUNDLED_WHISPER_DIR.exists():
+    if str(BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(BACKEND_DIR))
+elif WHISPER_REPO_PATH.exists() and str(WHISPER_REPO_PATH) not in sys.path:
     sys.path.insert(0, str(WHISPER_REPO_PATH))
 
 _MODEL_CACHE: Dict[str, Any] = {}
+_FASTER_CACHE: Dict[str, Any] = {}
 
 INDIAN_WHISPER_PROMPT = (
     "Indian kitchen household inventory in English, Hindi, and Hinglish: "
@@ -38,16 +45,13 @@ def _find_ffmpeg() -> Optional[str]:
 
 
 def get_whisper_status() -> Dict[str, Any]:
-    repo_found = (WHISPER_REPO_PATH / "whisper" / "__init__.py").exists()
+    repo_found = (BUNDLED_WHISPER_DIR / "__init__.py").exists() or (
+        WHISPER_REPO_PATH / "whisper" / "__init__.py"
+    ).exists()
     ffmpeg_path = _find_ffmpeg()
 
-    torch_available = False
-    try:
-        import torch  # noqa: F401
-
-        torch_available = True
-    except Exception:
-        torch_available = False
+    torch_available = importlib.util.find_spec("torch") is not None
+    faster_whisper_available = importlib.util.find_spec("faster_whisper") is not None
 
     whisper_importable = False
     available_models: List[str] = [
@@ -81,6 +85,8 @@ def get_whisper_status() -> Dict[str, Any]:
 
     if whisper_importable and torch_available and ffmpeg_path:
         active_mode = "whisper_local"
+    elif faster_whisper_available:
+        active_mode = "faster_whisper"
     elif groq_configured:
         active_mode = "groq_whisper_api"
     elif openai_configured:
@@ -91,12 +97,14 @@ def get_whisper_status() -> Dict[str, Any]:
     return {
         "whisper_repo_found": repo_found,
         "whisper_importable": whisper_importable,
+        "faster_whisper_available": faster_whisper_available,
         "torch_available": torch_available,
         "ffmpeg_available": ffmpeg_path is not None,
         "ffmpeg_path": ffmpeg_path,
         "groq_api_configured": groq_configured,
         "openai_api_configured": openai_configured,
-        "server_transcribe_ready": active_mode in ("whisper_local", "groq_whisper_api", "openai_whisper_api"),
+        "server_transcribe_ready": active_mode
+        in ("whisper_local", "faster_whisper", "groq_whisper_api", "openai_whisper_api"),
         "available_models": available_models,
         "cached_models": cached_models,
         "active_mode": active_mode,
@@ -178,7 +186,7 @@ def _transcribe_cloud_api(
 def transcribe_audio_bytes(
     audio_bytes: bytes,
     filename: str = "recording.webm",
-    model_name: str = "base",
+    model_name: str = "tiny",
     language: Optional[str] = None,
 ) -> Dict[str, Any]:
     status = get_whisper_status()
@@ -227,7 +235,47 @@ def transcribe_audio_bytes(
                 "segments": segments,
             }
 
-    # Cloud Whisper fallback for Render/serverless deployments
+    if status["faster_whisper_available"]:
+        from faster_whisper import WhisperModel  # type: ignore
+
+        fw_model_name = "tiny" if model_name in ("base", "tiny") else model_name
+        if fw_model_name not in _FASTER_CACHE:
+            _FASTER_CACHE[fw_model_name] = WhisperModel(
+                fw_model_name, device="cpu", compute_type="int8", cpu_threads=2
+            )
+        fw_model = _FASTER_CACHE[fw_model_name]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_path = Path(tmpdir) / f"input{suffix}"
+            wav_path = Path(tmpdir) / "audio_16k.wav"
+            raw_path.write_bytes(audio_bytes)
+
+            target_path = raw_path
+            if suffix.lower() != ".wav" and status["ffmpeg_path"]:
+                _convert_to_wav_16k(raw_path, wav_path, status["ffmpeg_path"])
+                target_path = wav_path
+
+            lang_arg = None if (not language or language == "auto") else language
+            segs_iter, info = fw_model.transcribe(
+                str(target_path),
+                language=lang_arg,
+                initial_prompt=INDIAN_WHISPER_PROMPT,
+                vad_filter=True,
+            )
+            segments = []
+            texts = []
+            for s in segs_iter:
+                t = s.text.strip()
+                if t:
+                    texts.append(t)
+                    segments.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": t})
+            return {
+                "transcript": " ".join(texts).strip(),
+                "language": info.language or (language or "auto"),
+                "engine": f"faster-whisper ({fw_model_name}-int8)",
+                "segments": segments,
+            }
+
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     if groq_key:
         return _transcribe_cloud_api(audio_bytes, filename, "groq", groq_key, language)
@@ -236,14 +284,7 @@ def transcribe_audio_bytes(
     if openai_key:
         return _transcribe_cloud_api(audio_bytes, filename, "openai", openai_key, language)
 
-    if status["ffmpeg_path"] and suffix.lower() != ".wav":
-        with tempfile.TemporaryDirectory() as tmpdir:
-            raw_path = Path(tmpdir) / f"input{suffix}"
-            wav_path = Path(tmpdir) / "audio_16k.wav"
-            raw_path.write_bytes(audio_bytes)
-            _convert_to_wav_16k(raw_path, wav_path, status["ffmpeg_path"])
-
     raise RuntimeError(
-        "Server-side Whisper audio transcription requires local PyTorch or a GROQ_API_KEY / OPENAI_API_KEY env var on Render. "
-        "Browser Web Speech (Hinglish / Hindi) & text commands remain active without an API key."
+        "Server-side Whisper requires faster-whisper/torch or GROQ_API_KEY/OPENAI_API_KEY. "
+        "Browser Whisper / Web Speech remain active."
     )

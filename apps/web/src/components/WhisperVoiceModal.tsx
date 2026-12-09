@@ -13,7 +13,7 @@ interface Props {
 
 const SAMPLE_PROMPTS = [
   'Fridge mein 2 litre doodh add karo',
-  '2 kilo atta ration almirah mein daal do',
+  '2 kilo chini add karo',
   '1 packet paneer use kar liya',
   'Chai patti khatam ho gayi shopping list mein daal do',
   'फ्रिज में 2 लीटर दूध डाल दो',
@@ -34,6 +34,7 @@ export const WhisperVoiceModal: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<ReaVoiceAnalysis | null>(null);
   const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN' | 'en-US'>('en-IN');
+  const [captureMode, setCaptureMode] = useState<'server_whisper' | 'web_speech'>('server_whisper');
   const [bars, setBars] = useState<number[]>(Array(20).fill(12));
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -41,6 +42,23 @@ export const WhisperVoiceModal: React.FC<Props> = ({
   const animRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<any>(null);
+  const latestTranscriptRef = useRef<string>('');
+  const submittedRef = useRef<boolean>(false);
+
+  const hasWebSpeech =
+    typeof window !== 'undefined' &&
+    Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+
+  // Choose best available mode automatically when status loads
+  useEffect(() => {
+    if (whisperStatus?.server_transcribe_ready) {
+      setCaptureMode('server_whisper');
+    } else if (hasWebSpeech) {
+      setCaptureMode('web_speech');
+    } else {
+      setCaptureMode('server_whisper');
+    }
+  }, [whisperStatus?.server_transcribe_ready, hasWebSpeech]);
 
   useEffect(() => {
     return () => {
@@ -80,112 +98,167 @@ export const WhisperVoiceModal: React.FC<Props> = ({
     }
   };
 
+  const startServerWhisperRecording = async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError('Microphone recording requires HTTPS or localhost. Type your command below.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const audioCtx = new AudioContext();
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      const src = audioCtx.createMediaStreamSource(stream);
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        analyser.getByteFrequencyData(data);
+        const next = Array.from({ length: 20 }, (_, i) => Math.max(10, Math.min(100, (data[i] || 0) / 2.2)));
+        setBars(next);
+        animRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stopAllStreams();
+        setBars(Array(20).fill(12));
+        const blobType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: blobType });
+        if (blob.size < 200) {
+          setError('No audio captured. Hold/speak for at least 1 second.');
+          return;
+        }
+        setBusy(true);
+        try {
+          const whisperLang = speechLang === 'hi-IN' ? 'hi' : speechLang === 'en-US' ? 'en' : 'auto';
+          const res = await api.transcribeAudio(blob, 'tiny', whisperLang);
+          setTranscript(res.transcript);
+          if (!res.transcript.trim()) {
+            setError('Whisper heard silence. Please speak closer to the mic or type below.');
+            return;
+          }
+          const exec = await api.executeVoiceCommand(res.transcript, 'whisper_local');
+          setAnalysis(exec);
+          if (exec.executed) onActionSuccess();
+        } catch (err: any) {
+          setError(err.message || 'Whisper transcription failed');
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch (err: any) {
+      setError(err.message || 'Microphone permission denied');
+    }
+  };
+
+  const startWebSpeech = () => {
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setError('Browser SpeechRecognition is unavailable here. Switched to Server Whisper mode.');
+      setCaptureMode('server_whisper');
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = speechLang;
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    recognitionRef.current = rec;
+    latestTranscriptRef.current = '';
+    submittedRef.current = false;
+    setListeningSpeech(true);
+
+    const pulseTimer = window.setInterval(() => {
+      setBars(Array.from({ length: 20 }, () => 18 + Math.random() * 68));
+    }, 110);
+
+    const finishSpeech = (finalText: string) => {
+      window.clearInterval(pulseTimer);
+      setListeningSpeech(false);
+      setBars(Array(20).fill(12));
+      if (finalText.trim() && !submittedRef.current) {
+        submittedRef.current = true;
+        runTextCommand(finalText.trim(), 'web_speech');
+      }
+    };
+
+    rec.onresult = (event: any) => {
+      const results = Array.from(event.results || []) as any[];
+      const text = results.map((r) => r[0]?.transcript || '').join(' ').trim();
+      latestTranscriptRef.current = text;
+      setTranscript(text);
+
+      const lastResult = results[results.length - 1];
+      if (lastResult?.isFinal) {
+        finishSpeech(text);
+      }
+    };
+
+    rec.onerror = (e: any) => {
+      window.clearInterval(pulseTimer);
+      setListeningSpeech(false);
+      setBars(Array(20).fill(12));
+      if (e.error === 'not-allowed') {
+        setError('Microphone permission blocked. Allow mic access in browser settings.');
+      } else if (e.error === 'network') {
+        setError('Browser speech service unreachable. Switch to "Whisper Audio" mode or type below.');
+      } else {
+        setError(`Speech error (${e.error}). Try speaking again or switch to Whisper Audio mode.`);
+      }
+    };
+
+    rec.onend = () => {
+      finishSpeech(latestTranscriptRef.current);
+    };
+
+    try {
+      rec.start();
+    } catch (err: any) {
+      window.clearInterval(pulseTimer);
+      setListeningSpeech(false);
+      setError(err.message || 'Could not start speech recognition');
+    }
+  };
+
   const handleToggleMic = async () => {
     if (recording || listeningSpeech) {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
+      if (listeningSpeech && recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       setRecording(false);
       setListeningSpeech(false);
-      stopAllStreams();
       setBars(Array(20).fill(12));
       return;
     }
 
     setError(null);
-
-    // If server Whisper (local PyTorch or Groq/OpenAI Whisper API) is ready, record audio & send to /api/voice/transcribe
-    if (whisperStatus?.server_transcribe_ready || whisperStatus?.active_mode === 'whisper_local') {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
-
-        const audioCtx = new AudioContext();
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 64;
-        const src = audioCtx.createMediaStreamSource(stream);
-        src.connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-
-        const tick = () => {
-          analyser.getByteFrequencyData(data);
-          const next = Array.from({ length: 20 }, (_, i) => Math.max(10, Math.min(100, (data[i] || 0) / 2.2)));
-          setBars(next);
-          animRef.current = requestAnimationFrame(tick);
-        };
-        tick();
-
-        const recorder = new MediaRecorder(stream);
-        chunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data);
-        };
-        recorder.onstop = async () => {
-          const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
-          setBusy(true);
-          try {
-            const whisperLang = speechLang === 'hi-IN' ? 'hi' : speechLang === 'en-US' ? 'en' : 'auto';
-            const res = await api.transcribeAudio(blob, 'base', whisperLang);
-            setTranscript(res.transcript);
-            const exec = await api.executeVoiceCommand(res.transcript, 'whisper_local');
-            setAnalysis(exec);
-            if (exec.executed) onActionSuccess();
-          } catch (err: any) {
-            setError(err.message || 'Whisper transcription failed');
-          } finally {
-            setBusy(false);
-          }
-        };
-        mediaRecorderRef.current = recorder;
-        recorder.start();
-        setRecording(true);
-        return;
-      } catch (err: any) {
-        setError(err.message || 'Microphone permission denied');
-        return;
-      }
-    }
-
-    // Hybrid Web Speech API live streaming fallback when local torch weights aren't loaded
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRec) {
-      const rec = new SpeechRec();
-      rec.lang = speechLang;
-      rec.interimResults = true;
-      rec.continuous = false;
-      recognitionRef.current = rec;
-      setListeningSpeech(true);
-
-      const pulseTimer = window.setInterval(() => {
-        setBars(Array.from({ length: 20 }, () => 18 + Math.random() * 68));
-      }, 110);
-
-      rec.onresult = (event: any) => {
-        const text = Array.from(event.results)
-          .map((r: any) => r[0].transcript)
-          .join(' ');
-        setTranscript(text);
-        if (event.results[0]?.isFinal) {
-          window.clearInterval(pulseTimer);
-          setListeningSpeech(false);
-          setBars(Array(20).fill(12));
-          runTextCommand(text, 'web_speech');
-        }
-      };
-      rec.onerror = (e: any) => {
-        window.clearInterval(pulseTimer);
-        setListeningSpeech(false);
-        setBars(Array(20).fill(12));
-        setError(`Speech recognition error: ${e.error}. You can type a command below anytime.`);
-      };
-      rec.onend = () => {
-        window.clearInterval(pulseTimer);
-        setListeningSpeech(false);
-        setBars(Array(20).fill(12));
-      };
-      rec.start();
+    if (captureMode === 'server_whisper') {
+      await startServerWhisperRecording();
     } else {
-      setError('Browser SpeechRecognition unavailable and local PyTorch Whisper is not active. Type your command below!');
+      startWebSpeech();
     }
   };
 
@@ -207,11 +280,13 @@ export const WhisperVoiceModal: React.FC<Props> = ({
                 <span className="font-mono-num text-emerald-300">
                   {whisperStatus?.active_mode === 'whisper_local'
                     ? 'OpenAI Whisper (Local PyTorch)'
-                    : whisperStatus?.active_mode === 'groq_whisper_api'
-                      ? 'Groq Whisper Large-v3-Turbo (Cloud)'
-                      : whisperStatus?.active_mode === 'openai_whisper_api'
-                        ? 'OpenAI Whisper-1 (Cloud)'
-                        : 'Hybrid Web Speech + REA Hinglish Engine'}
+                    : whisperStatus?.active_mode === 'faster_whisper'
+                      ? 'Whisper (faster-whisper int8)'
+                      : whisperStatus?.active_mode === 'groq_whisper_api'
+                        ? 'Groq Whisper Large-v3-Turbo'
+                        : whisperStatus?.active_mode === 'openai_whisper_api'
+                          ? 'OpenAI Whisper-1'
+                          : 'Browser Live Speech + REA Hinglish'}
                 </span>
               </p>
             </div>
@@ -226,9 +301,34 @@ export const WhisperVoiceModal: React.FC<Props> = ({
 
         {/* Body */}
         <div className="max-h-[80vh] space-y-5 overflow-y-auto p-6">
-          {/* Language Mode Switcher */}
+          {/* Capture Mode + Language Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-zinc-400">Voice Recognition Mode:</span>
+            <div className="flex gap-1.5 rounded-xl bg-black/40 p-1">
+              <button
+                type="button"
+                onClick={() => setCaptureMode('server_whisper')}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  captureMode === 'server_whisper'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Whisper Audio
+              </button>
+              <button
+                type="button"
+                onClick={() => setCaptureMode('web_speech')}
+                disabled={!hasWebSpeech}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-35 ${
+                  captureMode === 'web_speech'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Live Speech
+              </button>
+            </div>
+
             <div className="flex gap-1.5 rounded-xl bg-black/40 p-1">
               {(
                 [
@@ -282,10 +382,12 @@ export const WhisperVoiceModal: React.FC<Props> = ({
             </button>
             <p className="mt-3 text-xs font-medium text-zinc-300">
               {recording
-                ? 'Recording audio for Whisper... Tap to transcribe & execute'
+                ? 'Recording audio for Whisper... Tap again to transcribe & run'
                 : listeningSpeech
-                  ? 'Listening via live speech stream... Speak naturally'
-                  : 'Tap microphone to speak, or type a natural command below'}
+                  ? 'Listening live... Speak clearly, then pause or tap Stop'
+                  : captureMode === 'server_whisper'
+                    ? 'Tap mic to record audio for Whisper (or type command below)'
+                    : 'Tap mic for instant speech recognition (or type command below)'}
             </p>
           </div>
 
@@ -301,7 +403,7 @@ export const WhisperVoiceModal: React.FC<Props> = ({
               type="text"
               value={transcript}
               onChange={(e) => setTranscript(e.target.value)}
-              placeholder='e.g. "Fridge mein 2 litre doodh add karo" or "1 packet paneer use kar liya"'
+              placeholder='e.g. "Fridge mein 2 litre doodh add karo" or "2 kilo chini add karo"'
               className="flex-1 rounded-2xl border border-white/15 bg-black/40 px-4 py-3 text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
             />
             <button
@@ -310,7 +412,7 @@ export const WhisperVoiceModal: React.FC<Props> = ({
               className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-40"
             >
               <Send className="h-4 w-4" />
-              {busy ? 'Parsing...' : 'Run'}
+              {busy ? 'Running...' : 'Run'}
             </button>
           </form>
 
@@ -362,14 +464,16 @@ export const WhisperVoiceModal: React.FC<Props> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/8 bg-white/[0.03] px-4 py-2.5 text-[11px] text-zinc-400">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                Workspace <code className="text-zinc-200">whisper/</code> repo:{' '}
-                <strong className="text-emerald-300">{whisperStatus.whisper_repo_found ? 'Connected' : 'Missing'}</strong>
+                Whisper package:{' '}
+                <strong className="text-emerald-300">
+                  {whisperStatus.whisper_repo_found ? 'Bundled' : 'Standby'}
+                </strong>
               </span>
               <span>
                 FFmpeg: <strong className="text-zinc-200">{whisperStatus.ffmpeg_available ? 'Ready' : 'No'}</strong> ·
-                PyTorch Local:{' '}
-                <strong className={whisperStatus.torch_available ? 'text-emerald-300' : 'text-amber-300'}>
-                  {whisperStatus.torch_available ? 'Active' : 'Optional (install torch for offline .pt weights)'}
+                Server Whisper:{' '}
+                <strong className={whisperStatus.server_transcribe_ready ? 'text-emerald-300' : 'text-amber-300'}>
+                  {whisperStatus.server_transcribe_ready ? whisperStatus.active_mode : 'Web Speech Fallback'}
                 </strong>
               </span>
             </div>

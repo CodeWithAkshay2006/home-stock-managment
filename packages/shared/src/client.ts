@@ -78,6 +78,12 @@ export class GrocyStudioClient {
     if (res.status === 204) {
       return undefined as T;
     }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json') && !contentType.includes('text/plain')) {
+      throw new Error(
+        `Expected JSON from backend (${this.baseUrl || 'relative /api'}), got '${contentType}'. Configure your Render Backend URL.`
+      );
+    }
     return res.json() as Promise<T>;
   }
 
