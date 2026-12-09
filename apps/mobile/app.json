@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "Grocy Studio",
+    "slug": "grocy-studio-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#090d0b",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Record voice commands for Whisper speech-to-text stock control.",
+        "NSCameraUsageDescription": "Scan product barcodes to look up and update Grocy inventory."
+      }
+    },
+    "android": {
+      "package": "com.grocystudio.homestock",
+      "permissions": ["RECORD_AUDIO", "CAMERA"]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Grocy Studio to scan product barcodes."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow Grocy Studio to record voice commands for Whisper."
+        }
+      ]
+    ]
+  }
+}

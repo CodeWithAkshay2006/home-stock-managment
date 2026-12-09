@@ -1,0 +1,17 @@
+{
+  "name": "Grocy Studio — Home Stock OS",
+  "short_name": "Grocy Studio",
+  "description": "High-end household pantry, Whisper voice control, and REA provenance OS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d0b",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

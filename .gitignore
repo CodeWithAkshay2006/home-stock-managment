@@ -1,0 +1,29 @@
+# Upstream reference directories (not part of app deployment)
+grocy/
+whisper/
+rea/
+
+# Dependencies & build outputs
+node_modules/
+dist/
+*.tsbuildinfo
+.expo/
+.venv/
+venv/
+
+# Python caches & test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime database & environment files
+apps/backend/data/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
