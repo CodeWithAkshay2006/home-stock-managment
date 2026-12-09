@@ -118,6 +118,11 @@ class VoiceTextRequest(BaseModel):
 # --- System Routes ---
 
 
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok", "service": "grocy-studio-backend"}
+
+
 @app.get("/api/system/info")
 def system_info():
     return {

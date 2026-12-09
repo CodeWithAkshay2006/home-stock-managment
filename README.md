@@ -73,3 +73,25 @@ Once `torch` is installed, `/api/voice/status` automatically switches to `whispe
 python apps/backend/tests/test_backend.py
 npm run build:web
 ```
+
+---
+
+## Cloud Deployment (Render Backend + Vercel Frontend)
+
+### Step 1: Deploy Backend on Render
+1. Go to [Render](https://render.com) → **New +** → **Blueprint** (or **Web Service**) and connect `CodeWithAkshay2006/home-stock-managment`.
+2. Render automatically reads [`render.yaml`](./render.yaml):
+   - **Root Directory**: `apps/backend`
+   - **Build Command**: `pip install -r requirements.txt`
+   - **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path**: `/api/health`
+3. *(Optional for permanent SQLite storage on paid Render plans)*: Attach a persistent disk at `/var/data` and set `GROCY_STUDIO_DB=/var/data/grocy_studio.db`.
+4. Copy your Render service URL (e.g. `https://grocy-studio-backend.onrender.com`).
+
+### Step 2: Deploy Web Frontend on Vercel
+1. Go to [Vercel](https://vercel.com) → **Add New Project** → import `CodeWithAkshay2006/home-stock-managment`.
+2. Vercel automatically reads [`vercel.json`](./vercel.json) (`npm run build:web`, output `apps/web/dist`).
+3. Add Environment Variable in Vercel:
+   - `VITE_API_URL` = `https://grocy-studio-backend.onrender.com` *(your Render URL, no trailing slash)*
+4. Deploy!
+
