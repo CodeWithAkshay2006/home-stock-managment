@@ -94,8 +94,8 @@ export const WhisperVoiceModal: React.FC<Props> = ({
 
     setError(null);
 
-    // If local Whisper + PyTorch is ready, record audio & send to /api/voice/transcribe
-    if (whisperStatus?.active_mode === 'whisper_local') {
+    // If server Whisper (local PyTorch or Groq/OpenAI Whisper API) is ready, record audio & send to /api/voice/transcribe
+    if (whisperStatus?.server_transcribe_ready || whisperStatus?.active_mode === 'whisper_local') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         streamRef.current = stream;
@@ -207,7 +207,11 @@ export const WhisperVoiceModal: React.FC<Props> = ({
                 <span className="font-mono-num text-emerald-300">
                   {whisperStatus?.active_mode === 'whisper_local'
                     ? 'OpenAI Whisper (Local PyTorch)'
-                    : 'Hybrid Web Speech + Workspace Whisper Bridge'}
+                    : whisperStatus?.active_mode === 'groq_whisper_api'
+                      ? 'Groq Whisper Large-v3-Turbo (Cloud)'
+                      : whisperStatus?.active_mode === 'openai_whisper_api'
+                        ? 'OpenAI Whisper-1 (Cloud)'
+                        : 'Hybrid Web Speech + REA Hinglish Engine'}
                 </span>
               </p>
             </div>

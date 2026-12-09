@@ -360,9 +360,12 @@ export interface WhisperStatus {
   torch_available: boolean;
   ffmpeg_available: boolean;
   ffmpeg_path?: string | null;
+  groq_api_configured?: boolean;
+  openai_api_configured?: boolean;
+  server_transcribe_ready?: boolean;
   available_models: string[];
   cached_models: string[];
-  active_mode: 'whisper_local' | 'hybrid_web_speech_fallback';
+  active_mode: 'whisper_local' | 'groq_whisper_api' | 'openai_whisper_api' | 'hybrid_web_speech_fallback';
 }
 
 export interface ReaSystemMap {

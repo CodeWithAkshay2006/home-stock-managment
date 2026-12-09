@@ -23,6 +23,7 @@ apps/backend/data/
 *.sqlite3
 .env
 .env.*
+!.env.example
 
 # OS & editor files
 .DS_Store

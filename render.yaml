@@ -4,7 +4,8 @@ services:
     runtime: python
     rootDir: apps/backend
     plan: free
-    buildCommand: pip install -r requirements.txt
+    autoDeploy: true
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
@@ -12,3 +13,5 @@ services:
         value: 3.12.8
       - key: GROCY_STUDIO_DB
         value: ./data/grocy_studio.db
+      - key: CORS_ORIGINS
+        value: "*"

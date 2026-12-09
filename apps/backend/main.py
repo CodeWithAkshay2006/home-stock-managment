@@ -1,3 +1,4 @@
+import os
 import json
 import sys
 from contextlib import asynccontextmanager
@@ -34,10 +35,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+cors_origins_env = os.environ.get("CORS_ORIGINS", "*").strip()
+allow_origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()] if cors_origins_env != "*" else ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=allow_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -118,6 +122,23 @@ class VoiceTextRequest(BaseModel):
 # --- System Routes ---
 
 
+@app.get("/")
+def root_info():
+    return {
+        "status": "ok",
+        "service": "Grocy Studio API",
+        "docs": "/docs",
+        "health": "/api/health",
+        "endpoints": {
+            "stock": "/api/stock",
+            "volatile": "/api/stock/volatile",
+            "voice_status": "/api/voice/status",
+            "rea_system_map": "/api/rea/system-map",
+        },
+    }
+
+
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "grocy-studio-backend"}

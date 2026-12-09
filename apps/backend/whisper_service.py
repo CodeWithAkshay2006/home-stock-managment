@@ -14,12 +14,18 @@ if WHISPER_REPO_PATH.exists() and str(WHISPER_REPO_PATH) not in sys.path:
 
 _MODEL_CACHE: Dict[str, Any] = {}
 
+INDIAN_WHISPER_PROMPT = (
+    "Indian kitchen household inventory in English, Hindi, and Hinglish: "
+    "Amul doodh, paneer, dahi, desi ghee, atta, basmati chawal, toor dal, "
+    "aloo, pyaaz, tamatar, sarson tel, haldi, namak, jeera, mirch, besan, "
+    "chai patti, cheeni, chini, poha, matar, dhaniya, fridge, freezer, ration almirah."
+)
+
 
 def _find_ffmpeg() -> Optional[str]:
     found = shutil.which("ffmpeg")
     if found:
         return found
-    # Also check imageio-ffmpeg if installed
     try:
         import imageio_ffmpeg  # type: ignore
 
@@ -65,12 +71,22 @@ def get_whisper_status() -> Dict[str, Any]:
         except Exception:
             whisper_importable = False
 
+    groq_configured = bool(os.environ.get("GROQ_API_KEY", "").strip())
+    openai_configured = bool(os.environ.get("OPENAI_API_KEY", "").strip())
+
     cache_dir = Path.home() / ".cache" / "whisper"
     cached_models = []
     if cache_dir.exists():
         cached_models = [p.stem for p in cache_dir.glob("*.pt")]
 
-    active_mode = "whisper_local" if (whisper_importable and torch_available and ffmpeg_path) else "hybrid_web_speech_fallback"
+    if whisper_importable and torch_available and ffmpeg_path:
+        active_mode = "whisper_local"
+    elif groq_configured:
+        active_mode = "groq_whisper_api"
+    elif openai_configured:
+        active_mode = "openai_whisper_api"
+    else:
+        active_mode = "hybrid_web_speech_fallback"
 
     return {
         "whisper_repo_found": repo_found,
@@ -78,6 +94,9 @@ def get_whisper_status() -> Dict[str, Any]:
         "torch_available": torch_available,
         "ffmpeg_available": ffmpeg_path is not None,
         "ffmpeg_path": ffmpeg_path,
+        "groq_api_configured": groq_configured,
+        "openai_api_configured": openai_configured,
+        "server_transcribe_ready": active_mode in ("whisper_local", "groq_whisper_api", "openai_whisper_api"),
         "available_models": available_models,
         "cached_models": cached_models,
         "active_mode": active_mode,
@@ -101,6 +120,59 @@ def _convert_to_wav_16k(input_path: Path, output_path: Path, ffmpeg_path: str) -
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg audio conversion failed: {proc.stderr[-300:]}")
+
+
+def _transcribe_cloud_api(
+    audio_bytes: bytes,
+    filename: str,
+    provider: str,
+    api_key: str,
+    language: Optional[str],
+) -> Dict[str, Any]:
+    import requests  # type: ignore
+
+    if provider == "groq":
+        url = "https://api.groq.com/openai/v1/audio/transcriptions"
+        model = "whisper-large-v3-turbo"
+        engine_label = "groq-whisper-large-v3-turbo"
+    else:
+        url = "https://api.openai.com/v1/audio/transcriptions"
+        model = "whisper-1"
+        engine_label = "openai-whisper-1"
+
+    data: Dict[str, Any] = {
+        "model": model,
+        "prompt": INDIAN_WHISPER_PROMPT,
+        "response_format": "verbose_json",
+    }
+    if language and language != "auto":
+        data["language"] = language
+
+    resp = requests.post(
+        url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        files={"file": (filename, audio_bytes, "application/octet-stream")},
+        data=data,
+        timeout=30,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"Cloud Whisper API error ({resp.status_code}): {resp.text[:250]}")
+
+    payload = resp.json()
+    segments = [
+        {
+            "start": round(float(s.get("start", 0)), 2),
+            "end": round(float(s.get("end", 0)), 2),
+            "text": (s.get("text") or "").strip(),
+        }
+        for s in payload.get("segments", [])
+    ]
+    return {
+        "transcript": (payload.get("text") or "").strip(),
+        "language": payload.get("language") or (language or "auto"),
+        "engine": engine_label,
+        "segments": segments,
+    }
 
 
 def transcribe_audio_bytes(
@@ -134,12 +206,7 @@ def transcribe_audio_bytes(
 
             options: Dict[str, Any] = {
                 "fp16": False,
-                "initial_prompt": (
-                    "Indian kitchen household inventory in English, Hindi, and Hinglish: "
-                    "Amul doodh, paneer, dahi, desi ghee, atta, basmati chawal, toor dal, "
-                    "aloo, pyaaz, tamatar, sarson tel, haldi, chai patti, cheeni, poha, matar, "
-                    "fridge, freezer, ration almirah, masala dabba, kirana, DMart, shopping list."
-                ),
+                "initial_prompt": INDIAN_WHISPER_PROMPT,
             }
             if language and language != "auto":
                 options["language"] = language
@@ -160,7 +227,15 @@ def transcribe_audio_bytes(
                 "segments": segments,
             }
 
-    # If local torch is not installed, verify audio readability via ffmpeg if available and report clearly
+    # Cloud Whisper fallback for Render/serverless deployments
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        return _transcribe_cloud_api(audio_bytes, filename, "groq", groq_key, language)
+
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        return _transcribe_cloud_api(audio_bytes, filename, "openai", openai_key, language)
+
     if status["ffmpeg_path"] and suffix.lower() != ".wav":
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_path = Path(tmpdir) / f"input{suffix}"
@@ -169,6 +244,6 @@ def transcribe_audio_bytes(
             _convert_to_wav_16k(raw_path, wav_path, status["ffmpeg_path"])
 
     raise RuntimeError(
-        "Local OpenAI Whisper inference requires PyTorch (`pip install torch`). "
-        "Whisper repository & ffmpeg are detected, and live browser Web Speech / text command mode is ready immediately."
+        "Server-side Whisper audio transcription requires local PyTorch or a GROQ_API_KEY / OPENAI_API_KEY env var on Render. "
+        "Browser Web Speech (Hinglish / Hindi) & text commands remain active without an API key."
     )

@@ -59,6 +59,10 @@ class GrocyStudioBackendTest(unittest.TestCase):
             return e.code, json.loads(e.read().decode("utf-8"))
 
     def test_01_indian_stock_and_volatile(self):
+        code, root = self._req("/")
+        self.assertEqual(code, 200)
+        self.assertEqual(root["status"], "ok")
+
         code, health = self._req("/api/health")
         self.assertEqual(code, 200)
         self.assertEqual(health["status"], "ok")
