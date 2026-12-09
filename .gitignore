@@ -1,7 +1,7 @@
 # Upstream reference directories (not part of app deployment)
-grocy/
-whisper/
-rea/
+/grocy/
+/whisper/
+/rea/
 
 # Dependencies & build outputs
 node_modules/
